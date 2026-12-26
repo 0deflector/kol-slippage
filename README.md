@@ -1,4 +1,3 @@
-# kol-slippage
 # KOL-SLIPPAGE
 
 Status: Early WIP (Work in Progress) — Currently fetches and dumps raw Solana transaction history via Helius for a given wallet. Swap parsing and copy-trader slippage math are not implemented yet.

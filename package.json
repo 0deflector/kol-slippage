@@ -1,0 +1,30 @@
+{
+  "name": "kol-slippage",
+  "version": "1.0.0",
+  "description": "On-chain Solana auditor measuring the execution gap between KOL public buys and delayed copy-trade entries. Still work in progress",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0deflector/kol-slippage.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/0deflector/kol-slippage/issues"
+  },
+  "homepage": "https://github.com/0deflector/kol-slippage#readme",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "helius-sdk": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}

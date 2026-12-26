@@ -13,7 +13,7 @@ An open-source CLI tool (GNU GPLv3) for auditing Solana copy-trader slippage fro
 
 Pass any Solana wallet address as an argument (no `<` or `>` brackets):
 
-    npx tsx src/index.ts 2fg5QD1eD7rzNNCsvnhmXFm5hqNgwTTG8p7kQ6f3rx6f
+    npx tsx src/index.ts <wallet address>
 
 ### What you'll see right now
 - `Checking transactions for: <wallet>...`

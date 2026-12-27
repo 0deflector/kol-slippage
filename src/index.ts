@@ -26,7 +26,7 @@ interface ParsedSwap {
   side: "BUY" | "SELL";
   tokenMint: string;
   solAmount: string;
-  tokenAmount: number;
+  tokenAmount: string;
   entryPriceSol: string;
   signature: string;
 }
@@ -93,12 +93,14 @@ function parseSwap(tx: any, wallet: string): ParsedSwap | null {
   const sig = tx.transaction?.signatures?.[0] ?? "";
 
   return {
-    time: tx.blockTime ? new Date(tx.blockTime * 1000).toISOString().replace("T", " ").slice(0, 19) : "unknown",
+    time: tx.blockTime
+      ? new Date(tx.blockTime * 1000).toISOString().replace("T", " ").slice(0, 19)
+      : "unknown",
     slot: Number(tx.slot ?? 0),
     side,
     tokenMint: mainMint,
     solAmount: absSol.toFixed(4),
-    tokenAmount: absTokens,
+    tokenAmount: absTokens.toLocaleString("en-US", { maximumFractionDigits: 2 }),
     entryPriceSol: price.toExponential(4),
     signature: sig ? `${sig.slice(0, 8)}...` : "",
   };
@@ -128,11 +130,21 @@ async function main() {
   ]);
 
   const txs: any[] = Array.isArray(response) ? response : response?.data ?? [];
+  console.log(`Fetched ${txs.length} transactions from Helius.`);
+
   const swaps = txs
     .map((tx) => parseSwap(tx, targetWallet))
     .filter((s): s is ParsedSwap => s !== null);
 
   if (swaps.length === 0) {
+    if (txs.length > 0) {
+      const sample = txs[0];
+      const keys = getAccountKeys(sample);
+      console.log("Sample tx keys count:", keys.length);
+      console.log("Wallet found in keys?:", keys.includes(targetWallet));
+      console.log("Sample preTokenBalances:", sample?.meta?.preTokenBalances?.length ?? 0);
+      console.log("Sample postTokenBalances:", sample?.meta?.postTokenBalances?.length ?? 0);
+    }
     console.log("No SOL-to-token swaps found in the last 25 transactions.");
     return;
   }

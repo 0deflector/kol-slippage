@@ -9,34 +9,135 @@ if (!apiKey) {
   throw new Error("Missing HELIUS_API_KEY in .env file");
 }
 
-const targetWallet = process.argv[2];
+const targetWalletArg = process.argv[2];
+if (!targetWalletArg) {
+  throw new Error("Usage: npx tsx src/index.ts <SOLANA_WALLET_ADDRESS>");
+}
+const targetWallet: string = targetWalletArg;
 
 const helius = createHelius({ apiKey });
 
-async function main() {
-  if (!targetWallet) {
-    throw new Error("Usage: npx tsx src/index.ts <SOLANA_WALLET_ADDRESS>");
+const WSOL_MINT = "So11111111111111111111111111111111111111112";
+const LAMPORTS_PER_SOL = 1_000_000_000;
+
+interface ParsedSwap {
+  time: string;
+  slot: number;
+  side: "BUY" | "SELL";
+  tokenMint: string;
+  solAmount: string;
+  tokenAmount: number;
+  entryPriceSol: string;
+  signature: string;
+}
+
+function getAccountKeys(tx: any): string[] {
+  const keys = tx?.transaction?.message?.accountKeys ?? [];
+  return keys.map((k: any) => (typeof k === "string" ? k : k.pubkey));
+}
+
+function parseSwap(tx: any, wallet: string): ParsedSwap | null {
+  const meta = tx?.meta;
+  if (!meta || meta.err) return null;
+
+  const accountKeys = getAccountKeys(tx);
+  const walletIndex = accountKeys.indexOf(wallet);
+  if (walletIndex === -1) return null;
+
+  // 1. Native SOL delta (excluding network fee paid by signer if wallet is fee payer)
+  const preLamports = Number(meta.preBalances?.[walletIndex] ?? 0);
+  const postLamports = Number(meta.postBalances?.[walletIndex] ?? 0);
+  const fee = walletIndex === 0 ? Number(meta.fee ?? 0) : 0;
+  let solDelta = (postLamports - preLamports + fee) / LAMPORTS_PER_SOL;
+
+  // 2. Token deltas owned by the target wallet
+  const tokenDeltas = new Map<string, number>();
+
+  for (const b of meta.preTokenBalances ?? []) {
+    if (b.owner !== wallet) continue;
+    const amt = Number(b.uiTokenAmount?.uiAmount ?? 0);
+    tokenDeltas.set(b.mint, (tokenDeltas.get(b.mint) ?? 0) - amt);
   }
 
-  console.log(`Checking transactions for: ${targetWallet}...`);
+  for (const b of meta.postTokenBalances ?? []) {
+    if (b.owner !== wallet) continue;
+    const amt = Number(b.uiTokenAmount?.uiAmount ?? 0);
+    tokenDeltas.set(b.mint, (tokenDeltas.get(b.mint) ?? 0) + amt);
+  }
 
-  const history = await helius.getTransactionsForAddress([
+  // Fold any Wrapped SOL (WSOL) change into the total SOL delta
+  if (tokenDeltas.has(WSOL_MINT)) {
+    solDelta += tokenDeltas.get(WSOL_MINT)!;
+    tokenDeltas.delete(WSOL_MINT);
+  }
+
+  // Find the non-SOL token with the largest non-zero balance change
+  let mainMint = "";
+  let mainDelta = 0;
+  for (const [mint, delta] of tokenDeltas.entries()) {
+    if (Math.abs(delta) > Math.abs(mainDelta)) {
+      mainMint = mint;
+      mainDelta = delta;
+    }
+  }
+
+  // Ignore non-swap transfers or dust
+  if (!mainMint || Math.abs(mainDelta) === 0 || Math.abs(solDelta) < 0.0001) {
+    return null;
+  }
+
+  const side: "BUY" | "SELL" = mainDelta > 0 ? "BUY" : "SELL";
+  const absSol = Math.abs(solDelta);
+  const absTokens = Math.abs(mainDelta);
+  const price = absSol / absTokens;
+  const sig = tx.transaction?.signatures?.[0] ?? "";
+
+  return {
+    time: tx.blockTime ? new Date(tx.blockTime * 1000).toISOString().replace("T", " ").slice(0, 19) : "unknown",
+    slot: Number(tx.slot ?? 0),
+    side,
+    tokenMint: mainMint,
+    solAmount: absSol.toFixed(4),
+    tokenAmount: absTokens,
+    entryPriceSol: price.toExponential(4),
+    signature: sig ? `${sig.slice(0, 8)}...` : "",
+  };
+}
+
+async function main() {
+  console.log(`Auditing recent swaps for: ${targetWallet}...`);
+
+  const params = [
     targetWallet,
     {
       transactionDetails: "full",
-      limit: 5,
+      limit: 25,
       maxSupportedTransactionVersion: 1,
       filters: {
         tokenAccounts: "balanceChanged",
         status: "succeeded",
       },
     },
+  ] as const;
+  const response: any = await helius.getTransactionsForAddress([
+    params[0],
+    {
+      ...params[1],
+      transactionDetails: "full" as const,
+    },
   ]);
 
-  console.log(JSON.stringify(history, null, 2));
+  const txs: any[] = Array.isArray(response) ? response : response?.data ?? [];
+  const swaps = txs
+    .map((tx) => parseSwap(tx, targetWallet))
+    .filter((s): s is ParsedSwap => s !== null);
+
+  if (swaps.length === 0) {
+    console.log("No SOL-to-token swaps found in the last 25 transactions.");
+    return;
+  }
+
+  console.table(swaps);
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+main().catch(console.error);

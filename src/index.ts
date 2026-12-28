@@ -53,13 +53,17 @@ function parseSwap(tx: any, wallet: string): Omit<ParsedSwap, "symbol" | "copySl
 
   const accountKeys = getAccountKeys(tx);
   const walletIndex = accountKeys.indexOf(wallet);
-  if (walletIndex === -1) return null;
 
-  const preLamports = Number(meta.preBalances?.[walletIndex] ?? 0);
-  const postLamports = Number(meta.postBalances?.[walletIndex] ?? 0);
-  const fee = walletIndex === 0 ? Number(meta.fee ?? 0) : 0;
-  let solDelta = (postLamports - preLamports + fee) / LAMPORTS_PER_SOL;
+  // 1. Native SOL delta (only if wallet is in accountKeys)
+  let solDelta = 0;
+  if (walletIndex !== -1) {
+    const preLamports = Number(meta.preBalances?.[walletIndex] ?? 0);
+    const postLamports = Number(meta.postBalances?.[walletIndex] ?? 0);
+    const fee = walletIndex === 0 ? Number(meta.fee ?? 0) : 0;
+    solDelta = (postLamports - preLamports + fee) / LAMPORTS_PER_SOL;
+  }
 
+  // 2. Token deltas owned by the target wallet
   const tokenDeltas = new Map<string, number>();
 
   for (const b of meta.preTokenBalances ?? []) {
@@ -74,11 +78,30 @@ function parseSwap(tx: any, wallet: string): Omit<ParsedSwap, "symbol" | "copySl
     tokenDeltas.set(b.mint, (tokenDeltas.get(b.mint) ?? 0) + amt);
   }
 
+  // Fallback: if the wallet had 0 matching owner entries (common on routed/bot swaps),
+  // inspect the pool/other token deltas so we still detect the swap pair.
+  if (tokenDeltas.size === 0) {
+    for (const b of meta.preTokenBalances ?? []) {
+      const amt = Number(b.uiTokenAmount?.uiAmount ?? 0);
+      tokenDeltas.set(b.mint, (tokenDeltas.get(b.mint) ?? 0) - amt);
+    }
+    for (const b of meta.postTokenBalances ?? []) {
+      const amt = Number(b.uiTokenAmount?.uiAmount ?? 0);
+      tokenDeltas.set(b.mint, (tokenDeltas.get(b.mint) ?? 0) + amt);
+    }
+    // Flip signs since pool's gain is the trader's loss (and vice versa)
+    for (const [mint, delta] of tokenDeltas.entries()) {
+      tokenDeltas.set(mint, -delta);
+    }
+  }
+
+  // Fold Wrapped SOL (WSOL) into solDelta
   if (tokenDeltas.has(WSOL_MINT)) {
     solDelta += tokenDeltas.get(WSOL_MINT)!;
     tokenDeltas.delete(WSOL_MINT);
   }
 
+  // Find the non-SOL token with the largest non-zero balance change
   let mainMint = "";
   let mainDelta = 0;
   for (const [mint, delta] of tokenDeltas.entries()) {
@@ -219,7 +242,6 @@ async function main(wallet: string) {
 
   // Only run post-slot slippage lookups on the first 5 BUYs to stay gentle on RPC credits
   let buyLookups = 0;
-  const rows = [];
   for (const s of rawSwaps) {
     let copySlippagePct = "-";
     if (s.side === "BUY" && buyLookups < 5) {
@@ -227,20 +249,16 @@ async function main(wallet: string) {
       copySlippagePct = await estimateCopySlippage(s.tokenMint, s.slot, s.priceSol);
     }
 
-    rows.push({
-      time: s.time,
-      slot: s.slot,
-      side: s.side,
-      token: symbols.get(s.tokenMint) ?? `${s.tokenMint.slice(0, 6)}...`,
-      sol: s.solAmount.toFixed(4),
-      tokens: s.tokenAmount.toLocaleString("en-US", { maximumFractionDigits: 2 }),
-      entrySol: s.priceSol.toExponential(3),
-      "copySlip(1-5s)": copySlippagePct,
-      sig: s.signature,
-    });
-  }
+    const tokenLabel = symbols.get(s.tokenMint) ?? `${s.tokenMint.slice(0, 6)}...`;
+    const priceStr =
+      s.tokenAmount > 0 && Number.isFinite(s.priceSol)
+        ? s.priceSol.toFixed(9)
+        : "n/a";
 
-  console.table(rows);
+    console.log(
+      `${s.side} | ${tokenLabel} | ${s.solAmount.toFixed(4)} SOL | ${s.tokenAmount.toLocaleString("en-US", { maximumFractionDigits: 2 })} tokens | price: ${priceStr} SOL | slip(1-5s): ${copySlippagePct}`
+    );
+  }
 }
 
 main(targetWallet).catch(console.error);
